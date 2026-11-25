@@ -241,6 +241,53 @@ final class AntigravityProfileAccountsTests: XCTestCase {
         XCTAssertEqual(merged[personalID]?.series.daily.first?.totalTokens, 800, "matching personal peer history merges into personal card")
     }
 
+    func testDefaultIdentityWithItsOwnProfileReadsTheProfileNotTheKeychain() async throws {
+        // The Antigravity IDE login can put a CLI account into the shared keychain item. The card for
+        // that account must then read its CLI profile (token file, CLI quota host), not the keychain
+        // and the IDE quota host, or it reports an idle pool while the CLI pool is exhausted.
+        let defaults = makeScratchDefaults()
+        let store = ProviderAccountsStore(defaults: defaults)
+        let personalKeychainRaw = #"{"auth_method":"consumer","id_token_email":"personal@example.test","token":{"access_token":"keychain-access","refresh_token":"keychain-refresh","expiry":"2099-01-01T00:00:00Z"}}"#
+        let workFileRaw = #"{"auth_method":"gcp","id_token_email":"work@example.test","project_id":"test-project","region":"global","user_tier":"gcp-ge-plus-tier","token":{"access_token":"work-access","refresh_token":"work-refresh","expiry":"2099-01-01T00:00:00Z"}}"#
+        let observer = DefaultAccountObserver(
+            environment: FakeEnvironment([:]),
+            files: FakeFiles([
+                "/Users/dev/.agy-work/.gemini/antigravity-cli/antigravity-oauth-token": workFileRaw,
+                "/Users/dev/.agy-personal/.gemini/antigravity-cli/antigravity-oauth-token": personalFileRaw
+            ]),
+            keychain: FakeKeychain(personalKeychainRaw),
+            homeDirectory: { URL(fileURLWithPath: "/Users/dev") }
+        )
+
+        let assembly = await ProviderAccountAssembly.make(
+            observer: observer,
+            accountsStore: store,
+            families: ["antigravity"],
+            antigravityProfileHomes: ["~/.agy-work", "~/.agy-personal"]
+        )
+
+        XCTAssertEqual(assembly.antigravityCards.count, 2)
+        let personalCard = try XCTUnwrap(assembly.antigravityCards.first { $0.identityKey == "personal@example.test" })
+        let workCard = try XCTUnwrap(assembly.antigravityCards.first { $0.identityKey == "work@example.test|test-project" })
+        XCTAssertEqual(store.defaultBadgeHolder(family: "antigravity")?.identityKey, "personal@example.test")
+        XCTAssertEqual(personalCard.profileHome, "/Users/dev/.agy-personal")
+        XCTAssertEqual(workCard.profileHome, "/Users/dev/.agy-work")
+
+        let providers = ProviderCatalog.make(defaults: defaults, antigravityCards: assembly.antigravityCards)
+            .compactMap { $0 as? AntigravityProvider }
+        let personalProvider = try XCTUnwrap(providers.first { $0.provider.id == personalCard.id })
+        let workProvider = try XCTUnwrap(providers.first { $0.provider.id == workCard.id })
+        XCTAssertEqual(
+            personalProvider.authStore.credentialSource,
+            .tokenFile("/Users/dev/.agy-personal/.gemini/antigravity-cli/antigravity-oauth-token")
+        )
+        XCTAssertEqual(personalProvider.usageClient.cloudCodeBaseURLs, AntigravityUsageClient.cliCloudCodeURLs)
+        XCTAssertEqual(
+            workProvider.authStore.credentialSource,
+            .tokenFile("/Users/dev/.agy-work/.gemini/antigravity-cli/antigravity-oauth-token")
+        )
+    }
+
     func testDefaultLayoutExpandsMetricsForAdditionalAntigravityCard() {
         let personalID = "antigravity@1234abcd"
         let expanded = DefaultLayout.expandingAccounts(

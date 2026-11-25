@@ -43,6 +43,13 @@ The fork carries these local changes:
     per-card refreshed-token cache files, isolated conversation DB scanning, and account-aware iCloud
     history sync, and skips shared language-server probing when multiple Antigravity cards exist.
     Tests are in `AntigravityProfileAccountsTests` (24 Nov 2026).
+11. **A CLI profile wins over the Keychain item for the same Antigravity account.** The Antigravity IDE
+    login decides the shared Keychain item `gemini` / `antigravity` and can place a CLI account there.
+    The card for the default identity now takes `profileHome` from a matching profile home, so it
+    reads the token file and the CLI quota host (`daily-cloudcode-pa`) instead of the Keychain and the
+    IDE quota host. Without this, a CLI account in the default slot shows an idle pool while its CLI
+    pool is exhausted. The change is one line in `ProviderAccountAssembly.makeAntigravityCards`; the
+    test is `testDefaultIdentityWithItsOwnProfileReadsTheProfileNotTheKeychain` (25 Nov 2026).
 
 ## Remotes
 
@@ -122,6 +129,9 @@ The application signature passed validation. The bundle check found no private a
 The explicit Antigravity profile homes support passed 6 new tests in `AntigravityProfileAccountsTests` on 24 Nov 2026.
 The full suite passed 1,697 XCTest cases, with four optional live checks skipped and no failures, plus all 3 Swift Testing cases.
 The release build, code signature verification, live multi-card refresh, and v2 account-aware iCloud history export all passed.
+
+The CLI-profile-wins fix passed the full suite with 1,699 XCTest cases, four optional live checks skipped and no failures, on 25 Nov 2026.
+The release build, ad-hoc signature verification and live refresh passed with 8 of 8 providers ok, including both Antigravity cards and Z.ai.
 
 Keep tests isolated from this Mac's live data. The empty-Claude-history fixtures explicitly exclude
 Pi history; the OpenCode integration fixture uses the same instant for its record and test clock so

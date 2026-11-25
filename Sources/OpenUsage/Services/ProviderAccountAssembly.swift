@@ -426,11 +426,14 @@ struct ProviderAccountAssembly {
            })
         {
             let label = record.label?.nilIfEmpty ?? "Default"
+            // A CLI profile for the same account wins over the keychain item: the Antigravity IDE login
+            // decides that item and can hold a CLI account, whose CLI quota pool differs from the IDE
+            // pool. Reading the profile keeps the card on the token file and the CLI quota host.
             cards.append(AntigravityAccountCard(
                 id: record.id,
                 identityKey: defaultIdentity,
                 displayName: "Antigravity — \(label)",
-                profileHome: nil
+                profileHome: profileHomesByIdentity[defaultIdentity]
             ))
         } else if defaultUnresolved {
             cards.append(AntigravityAccountCard(

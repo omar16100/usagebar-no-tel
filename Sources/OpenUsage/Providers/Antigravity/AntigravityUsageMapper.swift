@@ -56,10 +56,13 @@ enum AntigravityUsageMapper {
         parseQuotaSummaries([data])
     }
 
-    /// Several `RetrieveUserQuotaSummary` bodies (one per Cloud Code host) merged by bucket id: the
-    /// first usable bucket for each id wins. One host can omit a whole pool (seen 2026-10-17: the daily
-    /// host returned only the Claude group), so no single body is trusted to be complete. Nil only when
-    /// no body is a summary; otherwise the same rules as `parseQuotaSummary` apply.
+    /// Several `RetrieveUserQuotaSummary` bodies (one per Cloud Code host) merged by bucket id. One host
+    /// can omit a whole pool (seen 2026-10-17: the daily host returned only the Claude group), and a
+    /// host with no usage record for the login answers every bucket full with a reset one period away
+    /// (seen 2026-11-30: production read full while the daily host, which `agy` uses, had the weekly
+    /// Gemini quota exhausted). So across bodies the lowest remaining fraction for each id wins, with
+    /// that bucket's own reset time; a tie keeps the earlier body. Nil only when no body is a summary;
+    /// otherwise the same rules as `parseQuotaSummary` apply.
     static func parseQuotaSummaries(_ bodies: [Data]) -> [MetricLine]? {
         let groupLists = bodies.compactMap { data -> [QuotaSummaryGroup]? in
             guard let groups = summaryGroups(data) else {
@@ -72,7 +75,36 @@ enum AntigravityUsageMapper {
         guard !groupLists.isEmpty else { return nil }
 
         var pooled: [String: (fraction: Double, resetTime: Date?)] = [:]
-        for bucket in groupLists.joined().filter({ $0.displayName != argonGroupName }).flatMap({ $0.buckets ?? [] }) {
+        for (index, groups) in groupLists.enumerated() {
+            for (id, entry) in sharedPoolBuckets(groups) {
+                if let current = pooled[id] {
+                    guard entry.fraction < current.fraction else { continue }
+                    AppLog.info(LogTag.plugin("antigravity"), "quota summary: body \(index) reports less remaining for '\(id)' (\(entry.fraction) < \(current.fraction)); using it")
+                }
+                pooled[id] = entry
+            }
+        }
+
+        var lines: [MetricLine] = summaryBuckets.compactMap { spec in
+            let enterprise = spec.bucketID == "gemini-weekly" ? pooled["gemini-enterprise-weekly"] : nil
+            guard let entry = pooled[spec.bucketID] ?? enterprise else { return nil }
+            return line(pool: spec.label, fraction: entry.fraction, resetTime: entry.resetTime, periodMs: spec.periodMs)
+        }
+        // Argon is judged per body: combining two hosts' Argon groups would read as an ambiguous bucket.
+        if let argon = groupLists.lazy.compactMap(argonWeeklyLine).first {
+            let index = lines.firstIndex {
+                $0.label == AntigravityMetric.claudeLabel || $0.label == AntigravityMetric.claudeWeeklyLabel
+            } ?? lines.endIndex
+            lines.insert(argon, at: index)
+        }
+        return lines
+    }
+
+    /// The usable shared-pool buckets of one summary body, keyed by id. Inside one body the first
+    /// bucket for an id wins; only the merge across bodies compares fractions.
+    private static func sharedPoolBuckets(_ groups: [QuotaSummaryGroup]) -> [String: (fraction: Double, resetTime: Date?)] {
+        var pooled: [String: (fraction: Double, resetTime: Date?)] = [:]
+        for bucket in groups.filter({ $0.displayName != argonGroupName }).flatMap({ $0.buckets ?? [] }) {
             guard let id = bucket.bucketId,
                   id == "gemini-enterprise-weekly" || summaryBuckets.contains(where: { $0.bucketID == id }) else {
                 AppLog.warn(LogTag.plugin("antigravity"), "quota summary: skipping unrecognized bucket id '\(bucket.bucketId ?? "<absent>")'")
@@ -91,20 +123,7 @@ enum AntigravityUsageMapper {
             }
             pooled[id] = (fraction, bucket.resetTime.flatMap { OpenUsageISO8601.date(from: $0) })
         }
-
-        var lines: [MetricLine] = summaryBuckets.compactMap { spec in
-            let enterprise = spec.bucketID == "gemini-weekly" ? pooled["gemini-enterprise-weekly"] : nil
-            guard let entry = pooled[spec.bucketID] ?? enterprise else { return nil }
-            return line(pool: spec.label, fraction: entry.fraction, resetTime: entry.resetTime, periodMs: spec.periodMs)
-        }
-        // Argon is judged per body: combining two hosts' Argon groups would read as an ambiguous bucket.
-        if let argon = groupLists.lazy.compactMap(argonWeeklyLine).first {
-            let index = lines.firstIndex {
-                $0.label == AntigravityMetric.claudeLabel || $0.label == AntigravityMetric.claudeWeeklyLabel
-            } ?? lines.endIndex
-            lines.insert(argon, at: index)
-        }
-        return lines
+        return pooled
     }
 
     /// Match Argon's separate group and explicit weekly window. Require one unambiguous bucket;
@@ -140,19 +159,6 @@ enum AntigravityUsageMapper {
             resetTime: bucket.resetTime.flatMap { OpenUsageISO8601.date(from: $0) },
             periodMs: MetricPeriod.weekMs
         )
-    }
-
-    /// Whether one summary body already has a usable fraction for all four shared-pool buckets, so no
-    /// other host's answer could add or change those meters under the first-wins merge. Argon is not
-    /// required: accounts without it never report it.
-    static func isCompleteSummary(_ data: Data) -> Bool {
-        guard let groups = summaryGroups(data) else { return false }
-        // Same group rule as the merge: a shared bucket id inside the Argon group never yields a meter.
-        let shared = groups.filter { $0.displayName != argonGroupName }
-        let usable = Set(shared.flatMap { $0.buckets ?? [] }.compactMap { bucket in
-            bucket.remainingFraction?.isFinite == true ? bucket.bucketId : nil
-        })
-        return summaryBuckets.allSatisfy { usable.contains($0.bucketID) }
     }
 
     private static func summaryGroups(_ data: Data) -> [QuotaSummaryGroup]? {

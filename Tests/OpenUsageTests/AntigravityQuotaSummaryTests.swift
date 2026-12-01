@@ -221,9 +221,8 @@ final class AntigravityQuotaSummaryTests: XCTestCase {
         XCTAssertEqual(snapshot.plan, "Pro")
         XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Argon Weekly", "Claude", "Claude Weekly"])
         XCTAssertEqual(snapshot.lines.map { used($0) }, [25, 10, 40, 60, 0])
-        assertSummaryRequests(routing, hosts: ["cloudcode-pa.googleapis.com"])
-        XCTAssertFalse(routing.requests.contains { $0.url.host == "daily-cloudcode-pa.googleapis.com" },
-                       "a complete production response must not be replaced by the partial daily response")
+        // Both hosts are always asked; the partial daily answer ties on 3p-5h, so production's bucket stays.
+        assertSummaryRequests(routing, hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"])
 
         // Without Antigravity's client metadata loadCodeAssist omits currentTier/paidTier.
         let planRequest = routing.requests.first { $0.url.path.contains("loadCodeAssist") }
@@ -285,9 +284,10 @@ final class AntigravityQuotaSummaryTests: XCTestCase {
     private func assertSummaryRequests(
         _ routing: RoutingHTTPClient, hosts: [String], file: StaticString = #filePath, line: UInt = #line
     ) {
+        // The hosts are asked concurrently, so only the set of requests (with repeats) is stable.
         XCTAssertEqual(
-            routing.requests.filter { $0.url.path == AntigravityUsageClient.quotaSummaryPath }.compactMap { $0.url.host },
-            hosts, file: file, line: line
+            routing.requests.filter { $0.url.path == AntigravityUsageClient.quotaSummaryPath }.compactMap { $0.url.host }.sorted(),
+            hosts.sorted(), file: file, line: line
         )
         XCTAssertFalse(routing.requests.contains {
             $0.url.path == AntigravityUsageClient.fetchModelsPath || $0.url.path == AntigravityUsageClient.retrieveQuotaPath
@@ -338,30 +338,10 @@ final class AntigravityQuotaSummaryTests: XCTestCase {
 
         let snapshot = await provider.refresh()
         XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Argon Weekly", "Claude", "Claude Weekly"])
-        // Claude buckets come from the production host (first wins); Gemini and Argon from the daily host.
-        XCTAssertEqual(snapshot.lines.map { used($0) }, [25, 10, 40, 0, 20])
+        // Each Claude bucket takes the lower remaining fraction of the two hosts (daily 3p-5h 0.4,
+        // production 3p-weekly 0.8); Gemini and Argon come from the daily host only.
+        XCTAssertEqual(snapshot.lines.map { used($0) }, [25, 10, 40, 60, 20])
         assertSummaryRequests(routing, hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"])
-    }
-
-    @MainActor
-    func testCompletePreferredHostSummaryDoesNotWaitForAStalledHost() async {
-        let groupsJSON = fullGroupsJSON
-        let routing = RoutingHTTPClient { request in
-            guard request.url.path.contains("retrieveUserQuotaSummary") else {
-                return HTTPResponse(statusCode: 404, headers: [:], body: Data())
-            }
-            if request.url.host == "daily-cloudcode-pa.googleapis.com" {
-                try await Task.sleep(for: .seconds(30))
-            }
-            return HTTPResponse(statusCode: 200, headers: [:], body: Data("{\(groupsJSON)}".utf8))
-        }
-        let provider = makeCloudCodeProvider(routing: routing)
-
-        let start = Date()
-        let snapshot = await provider.refresh()
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
-        XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Weekly", "Argon Weekly", "Claude", "Claude Weekly"])
-        assertSummaryRequests(routing, hosts: ["cloudcode-pa.googleapis.com"])
     }
 
     @MainActor

@@ -97,13 +97,29 @@ The transcript logs don't include token accounting, so they aren't used. Missing
 - **A meter shows "No data"** — that pool/window wasn't in the latest response (some tiers only report certain windows). The other meters still update.
 - **Spend or usage history shows "No data"** — Antigravity hasn't written usable conversation databases yet. Run an Antigravity or `agy` session, then refresh.
 - **Where did the Gemini Pro and Flash meters go?** — merged: both models draw from the one shared Gemini pool, which is now the single Session meter.
+- **The card shows full quota, but `agy` says "Individual quota reached"** — the production host can report full quota when the CLI quota is zero. CLI profiles now use only the daily host. If its summary omits Gemini, UsageBar reads the explicit model quota from that host. Cards without a CLI profile query both hosts and use the lower available quota for each shared bucket.
 - **Quotas look full after heavy use** — the 5-hour windows reset on a rolling basis and the weekly windows once a week; the reset time is shown on each meter.
 
 ## Under the hood
 
 Best source first: the local language server discovered by scanning for the `language_server` / `agy` process and reading its CSRF token and listening ports; then Google Cloud Code using the Keychain token, refreshed via Google OAuth when needed. OpenUsage binds its short-lived refreshed-token cache to a one-way fingerprint of the current Keychain refresh credential. Logout, account changes, legacy caches, and expired or malformed entries cannot reuse a previous account's access token. On each source OpenUsage asks the quota-summary endpoint first (`RetrieveUserQuotaSummary` on the language server, `v1internal:retrieveUserQuotaSummary` on Cloud Code).
 
-For the quota summary, Cloud Code asks production (`cloudcode-pa`) first. When production's answer has all four shared-pool windows, that answer is used and the daily host (`daily-cloudcode-pa`) isn't asked. Otherwise, including when production fails or rejects the sign-in, OpenUsage also asks the daily host and combines the two answers, because one host can leave out a whole pool (for example, return only the Claude meters). Production's answer wins where both report the same window. A window neither host reports shows **No data** for that refresh. Other Cloud Code requests try production first, then the daily endpoint after a network error or an error response other than a sign-in rejection.
+Consumer accounts without a CLI profile query both Cloud Code hosts for the quota summary.
+These hosts are production (`cloudcode-pa`) and daily (`daily-cloudcode-pa`).
+The requests start at the same time.
+One host can omit a pool or report full quota without a usage record.
+For each shared bucket ID, UsageBar selects the lower available fraction and its reset time.
+Equal fractions keep the production response.
+
+Argon Weekly uses the first response with a usable Argon quota.
+UsageBar cancels unanswered summary requests after 20 seconds and records the host in the log.
+A window absent from all responses shows **No data**.
+Other Cloud Code requests try production first, then daily after a network failure or an error that does not reject authentication.
+
+Consumer CLI profiles query only the daily host for all Cloud Code requests.
+The summary request uses the same 20-second limit.
+An incomplete summary can receive an explicit Gemini model quota from that host, as described above.
+The local language server and Business AI Code paths do not query both Cloud Code hosts.
 
 The four shared-pool windows use their known bucket IDs. Argon Weekly requires the exact `Gemini 4 Argon` group and one explicitly weekly bucket with a separate ID and usable remaining fraction. Disabled, malformed, or ambiguous Argon quotas are omitted.
 

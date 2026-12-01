@@ -146,6 +146,13 @@ The release build, application signature, and live API checks passed at 13:02 SG
 The personal Gemini quota reported 100% used with a reset at 15:27 SGT on 3 Dec 2026.
 The API omitted the unavailable Gemini weekly window and the unknown model quota duration.
 
+The combined CLI and multi-host quota changes passed 1,709 XCTest cases on 1 Dec 2026.
+Four optional live checks were skipped. No tests failed, and all three Swift Testing cases passed.
+The release build, application signature, and bundled CLI checks passed.
+The first application refresh reached the 120-second limit for both Antigravity cards.
+The next refresh completed all eight providers without errors in 5.7 seconds at 13:54 SGT.
+The fresh personal Gemini response reported 0% available and a reset at 15:27 SGT on 3 Dec 2026.
+
 Keep tests isolated from this Mac's live data. The empty-Claude-history fixtures explicitly exclude
 Pi history; the OpenCode integration fixture uses the same instant for its record and test clock so
 its Today assertion also works in Singapore time. These are fixture changes, not usage behavior changes.

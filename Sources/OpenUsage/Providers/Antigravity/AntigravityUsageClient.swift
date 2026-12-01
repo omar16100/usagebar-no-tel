@@ -32,7 +32,7 @@ struct AntigravityUsageClient: Sendable {
         "https://cloudcode-pa.googleapis.com",
         "https://daily-cloudcode-pa.googleapis.com"
     ]
-    /// CLI profiles use only the CLI host. The IDE host reports a separate quota pool.
+    /// CLI profiles use only the CLI host. The production host can report a different quota.
     static let cliCloudCodeURLs = [
         "https://daily-cloudcode-pa.googleapis.com"
     ]
@@ -55,17 +55,22 @@ struct AntigravityUsageClient: Sendable {
     var http: HTTPClient
     var cloudCodeBaseURLs: [String]
     var businessOAuthClient: BusinessOAuthClient?
+    /// Total wait for `cloudCodeAllHosts`. The 15 s request timeout only measures inactivity, so a host
+    /// that trickles data could otherwise hold the refresh until the app's own 120 s refresh limit.
+    var allHostsDeadline: Duration
 
     init(
         lsHTTP: HTTPClient = URLSessionHTTPClient(allowsInsecureLoopback: true),
         http: HTTPClient = URLSessionHTTPClient(),
         cloudCodeBaseURLs: [String] = AntigravityUsageClient.cloudCodeURLs,
-        businessOAuthClient: BusinessOAuthClient? = AntigravityUsageClient.configuredBusinessOAuthClient()
+        businessOAuthClient: BusinessOAuthClient? = AntigravityUsageClient.configuredBusinessOAuthClient(),
+        allHostsDeadline: Duration = .seconds(20)
     ) {
         self.lsHTTP = lsHTTP
         self.http = http
         self.cloudCodeBaseURLs = cloudCodeBaseURLs
         self.businessOAuthClient = businessOAuthClient
+        self.allHostsDeadline = allHostsDeadline
     }
 
     /// Call a language-server RPC method. Returns nil on a transport failure (port not the live one).
@@ -127,33 +132,85 @@ struct AntigravityUsageClient: Sendable {
         return .unavailable
     }
 
-    /// POST a Cloud Code endpoint on each base URL in order and return every 2xx body in base-URL order.
-    /// The hosts can disagree: `daily-cloudcode-pa` has answered the quota summary with only the Claude
-    /// group while `cloudcode-pa` also returned Gemini, so a caller merging by id may need both. Stops
-    /// after the first base when its 2xx body is one `isComplete` accepts: callers merge first-wins, so
-    /// a later answer couldn't change the result. Any 2xx wins; otherwise a 401/403 on any base is
-    /// `.authFailed`, and anything else `.unavailable`. A 403 `SUBSCRIPTION_REQUIRED` is not an auth
-    /// failure: free-tier accounts get it from the quota summary while the legacy endpoints still answer.
+    /// POST a Cloud Code endpoint on every base URL at the same time and return every 2xx body in
+    /// base-URL order. The hosts can disagree: `daily-cloudcode-pa` has answered the quota summary with
+    /// only the Claude group, and `cloudcode-pa` has answered every bucket full for a login whose usage
+    /// only the daily host tracks (the `agy` CLI's host). No single answer is complete, so every host is
+    /// in the configured list receives a request. CLI profiles configure only the daily host.
+    /// The requests run concurrently, and `allHostsDeadline` caps the total wait: a host
+    /// that has not answered by then is cancelled and logged, and the answers so far are used.
+    /// Any 2xx wins; otherwise a 401/403 on any base is `.authFailed`, and anything else `.unavailable`.
+    /// A 403 `SUBSCRIPTION_REQUIRED` is not an auth failure: free-tier accounts get it from the quota
+    /// summary while the legacy endpoints still answer.
     func cloudCodeAllHosts(
         path: String,
         token: String,
         userAgent: String,
-        body: [String: String],
-        isComplete: (Data) -> Bool = { _ in false }
+        body: [String: String]
     ) async -> CloudCodeAllHostsOutcome {
         let payload = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
-        var responses: [HTTPResponse] = []
-        for (index, base) in cloudCodeBaseURLs.enumerated() {
-            guard let url = URL(string: base + path) else { continue }
-            let request = Self.cloudCodeRequest(url: url, token: token, userAgent: userAgent, payload: payload)
-            guard let response = try? await http.send(request) else { continue }
-            responses.append(response)
-            if index == 0, (200..<300).contains(response.statusCode), isComplete(response.body) { break }
+        let http = self.http
+        let deadline = allHostsDeadline
+        let requests = cloudCodeBaseURLs.enumerated().compactMap { index, base in
+            URL(string: base + path).map { (index, Self.cloudCodeRequest(url: $0, token: token, userAgent: userAgent, payload: payload)) }
         }
+        guard !requests.isEmpty else { return .unavailable }
+        var indexed: [(index: Int, response: HTTPResponse)] = []
+        await withTaskGroup(of: AllHostsReply.self) { group in
+            for (index, request) in requests {
+                group.addTask {
+                    let host = request.url.host ?? "<no host>"
+                    do {
+                        let response = try await http.send(request)
+                        if !(200..<300).contains(response.statusCode) {
+                            AppLog.warn(LogTag.plugin("antigravity"), "Cloud Code \(host) \(path) HTTP \(response.statusCode)")
+                        }
+                        return .answered(index, response)
+                    } catch {
+                        AppLog.warn(LogTag.plugin("antigravity"), "Cloud Code \(host) \(path) request failed: \(error.localizedDescription)")
+                        return .answered(index, nil)
+                    }
+                }
+            }
+            group.addTask {
+                do {
+                    try await Task.sleep(for: deadline)
+                    return .deadline
+                } catch {
+                    // Cancelled: every host answered, or the refresh itself was cancelled. Not a timeout.
+                    return .cancelled
+                }
+            }
+            var waiting = Set(requests.map(\.0))
+            for await reply in group {
+                switch reply {
+                case .answered(let index, let response):
+                    waiting.remove(index)
+                    if let response { indexed.append((index, response)) }
+                case .deadline:
+                    let hosts = requests.filter { waiting.contains($0.0) }.compactMap { $0.1.url.host }
+                    AppLog.warn(LogTag.plugin("antigravity"), "Cloud Code \(path): no answer from \(hosts) within \(deadline); using the answers so far")
+                    waiting.removeAll()
+                case .cancelled:
+                    waiting.removeAll()
+                }
+                if waiting.isEmpty {
+                    group.cancelAll()
+                    break
+                }
+            }
+        }
+        let responses = indexed.sorted { $0.index < $1.index }.map(\.response)
         let bodies = responses.filter { (200..<300).contains($0.statusCode) }.map(\.body)
         if !bodies.isEmpty { return .ok(bodies) }
         if responses.contains(where: Self.isAuthRejection) { return .authFailed }
         return .unavailable
+    }
+
+    private enum AllHostsReply: Sendable {
+        case answered(Int, HTTPResponse?)
+        case deadline
+        case cancelled
     }
 
     /// A 401/403 that rejects the token. A 403 whose `ErrorInfo` reason is `SUBSCRIPTION_REQUIRED` is a

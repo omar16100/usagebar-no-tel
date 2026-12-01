@@ -56,7 +56,20 @@ To track isolated `agy` profiles (launched with a separate `HOME` and `AGY_CLI_F
 defaults write io.github.omar16100.usagebar openusage.antigravity.profileHomes.v1 -array "$HOME/.agy-personal"
 ```
 
-Restart UsageBar after changing this list. Each configured profile reads its OAuth token from `<profileHome>/.gemini/antigravity-cli/antigravity-oauth-token`, stores its refreshed access token in its own cache file, and scans only `<profileHome>/.gemini/antigravity*/conversations`. Isolated `agy` CLI profiles query `daily-cloudcode-pa` first with Antigravity's client User-Agent so the Gemini 5-hour and weekly pools match the CLI's live usage. When multiple Antigravity cards are active, UsageBar queries Cloud Code / Business AI Code directly with each card's own credentials instead of probing a shared local language server.
+Restart UsageBar after a change to this list.
+Each profile reads its OAuth token from `<profileHome>/.gemini/antigravity-cli/antigravity-oauth-token`.
+It stores its refreshed access token in a separate cache file.
+It scans only `<profileHome>/.gemini/antigravity*/conversations`.
+Consumer CLI profiles use only `daily-cloudcode-pa` with Antigravity's client User-Agent.
+The production endpoint can report available quota when the CLI quota is zero.
+When several Antigravity cards are active, each card uses its own credentials for direct quota requests.
+
+The CLI summary can omit the Gemini pool.
+In this case, UsageBar reads explicit Gemini fractions from `retrieveUserQuota` on the same CLI endpoint.
+The **Session** row shows the lowest reported fraction and its reset time.
+This response supplies no window duration, so UsageBar does not assign a five-hour or weekly period.
+The **Weekly** row shows **No data** unless the CLI summary supplies that window.
+If the CLI supplies no explicit Gemini fraction, the **Session** row also shows **No data**.
 
 If neither is available you'll see *Start Antigravity or run `agy` and try again.*
 

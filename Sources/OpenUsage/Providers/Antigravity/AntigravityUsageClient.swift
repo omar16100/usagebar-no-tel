@@ -32,11 +32,9 @@ struct AntigravityUsageClient: Sendable {
         "https://cloudcode-pa.googleapis.com",
         "https://daily-cloudcode-pa.googleapis.com"
     ]
-    /// Standalone `agy` CLI sessions route to `daily-cloudcode-pa`; isolated CLI profiles query it
-    /// first so they read the CLI's live Gemini pool instead of an idle production pool.
+    /// CLI profiles use only the CLI host. The IDE host reports a separate quota pool.
     static let cliCloudCodeURLs = [
-        "https://daily-cloudcode-pa.googleapis.com",
-        "https://cloudcode-pa.googleapis.com"
+        "https://daily-cloudcode-pa.googleapis.com"
     ]
     static let fetchModelsPath = "/v1internal:fetchAvailableModels"
     static let loadCodeAssistPath = "/v1internal:loadCodeAssist"

@@ -51,6 +51,12 @@ The fork carries these local changes:
     pool is exhausted. The change is one line in `ProviderAccountAssembly.makeAntigravityCards`; the
     test is `testDefaultIdentityWithItsOwnProfileReadsTheProfileNotTheKeychain` (25 Nov 2026).
 
+12. **CLI quota isolation.** Consumer CLI profiles use only the daily Cloud Code endpoint.
+    The production endpoint can report 100% available Gemini quota when the CLI quota is zero.
+    If the CLI summary omits Gemini, UsageBar reads explicit model fractions from the same endpoint.
+    It preserves the reset time without an assumed window duration.
+    Tests are in `AntigravityCLIQuotaTests` (1 Dec 2026).
+
 ## Remotes
 
 ```sh
@@ -132,6 +138,13 @@ The release build, code signature verification, live multi-card refresh, and v2 
 
 The CLI-profile-wins fix passed the full suite with 1,699 XCTest cases, four optional live checks skipped and no failures, on 25 Nov 2026.
 The release build, ad-hoc signature verification and live refresh passed with 8 of 8 providers ok, including both Antigravity cards and Z.ai.
+
+The CLI quota isolation fix passed all six new tests on 1 Dec 2026.
+The full suite completed 1,705 XCTest cases with four optional live checks skipped and no failures.
+All three Swift Testing cases also passed.
+The release build, application signature, and live API checks passed at 13:02 SGT.
+The personal Gemini quota reported 100% used with a reset at 15:27 SGT on 3 Dec 2026.
+The API omitted the unavailable Gemini weekly window and the unknown model quota duration.
 
 Keep tests isolated from this Mac's live data. The empty-Claude-history fixtures explicitly exclude
 Pi history; the OpenCode integration fixture uses the same instant for its record and test clock so

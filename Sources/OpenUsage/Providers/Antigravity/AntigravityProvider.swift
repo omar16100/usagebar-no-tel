@@ -323,7 +323,26 @@ final class AntigravityProvider: ProviderRuntime {
         case .authFailed:
             return .authFailed
         case .ok(let bodies):
-            if let lines = AntigravityUsageMapper.parseQuotaSummaries(bodies) {
+            if var lines = AntigravityUsageMapper.parseQuotaSummaries(bodies) {
+                if case .tokenFile = authStore.credentialSource,
+                   !lines.contains(where: { $0.label == AntigravityMetric.sessionLabel }) {
+                    // The CLI summary can omit Gemini while the model quota reports zero.
+                    switch await usageClient.cloudCode(
+                        path: AntigravityUsageClient.retrieveQuotaPath,
+                        token: token,
+                        userAgent: AntigravityUsageClient.clientUserAgent,
+                        body: [:]
+                    ) {
+                    case .ok(let data):
+                        if let gemini = AntigravityUsageMapper.parseCLIGeminiQuota(data) {
+                            lines.insert(gemini, at: 0)
+                        }
+                    case .authFailed:
+                        return .authFailed
+                    case .unavailable:
+                        AppLog.warn(LogTag.plugin("antigravity"), "CLI Gemini quota is unavailable; its row has no data")
+                    }
+                }
                 return .success(StrategyResult(plan: await loadPlan(token: token), lines: lines))
             }
             // 2xx but not a summary payload — the parser warned; fall to the legacy chain.

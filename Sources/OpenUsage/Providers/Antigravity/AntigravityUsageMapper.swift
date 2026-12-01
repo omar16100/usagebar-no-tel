@@ -277,7 +277,30 @@ enum AntigravityUsageMapper {
             .map { line(pool: $0.key, fraction: $0.value.fraction, resetTime: $0.value.resetTime, periodMs: MetricPeriod.sessionMs) }
     }
 
-    static func line(pool: String, fraction: Double, resetTime: Date?, periodMs: Int) -> MetricLine {
+    /// The CLI can omit Gemini from its summary. Use explicit model quota values from the same host.
+    /// This endpoint supplies no window duration, so do not assign a five-hour or weekly period.
+    static func parseCLIGeminiQuota(_ data: Data) -> MetricLine? {
+        guard let envelope = try? JSONDecoder().decode(CCQuotaEnvelope.self, from: data) else {
+            AppLog.warn(LogTag.plugin("antigravity"), "CLI model quota response is invalid")
+            return nil
+        }
+        let usable = (envelope.buckets ?? []).filter { bucket in
+            guard let id = bucket.modelId, id.hasPrefix("gemini-"),
+                  !isArgonModel(label: id, modelID: id),
+                  let fraction = bucket.remainingFraction, fraction.isFinite,
+                  (0...1).contains(fraction) else { return false }
+            return true
+        }
+        guard let bucket = usable.min(by: { $0.remainingFraction! < $1.remainingFraction! }),
+              let fraction = bucket.remainingFraction else {
+            AppLog.warn(LogTag.plugin("antigravity"), "CLI model quota has no explicit Gemini fraction")
+            return nil
+        }
+        return line(pool: AntigravityMetric.sessionLabel, fraction: fraction,
+                    resetTime: bucket.resetTime.flatMap { OpenUsageISO8601.date(from: $0) }, periodMs: nil)
+    }
+
+    static func line(pool: String, fraction: Double, resetTime: Date?, periodMs: Int?) -> MetricLine {
         let clamped = max(0, min(1, fraction))
         let used = (1 - clamped) * 100
         return .progress(

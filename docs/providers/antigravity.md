@@ -57,6 +57,8 @@ defaults write io.github.omar16100.usagebar openusage.antigravity.profileHomes.v
 ```
 
 Restart UsageBar after a change to this list.
+The list can also contain your normal home directory when `agy` stores its token there.
+An explicit home selects its token file even when that home also supplies the default account identity.
 Each profile reads its OAuth token from `<profileHome>/.gemini/antigravity-cli/antigravity-oauth-token`.
 It stores its refreshed access token in a separate cache file.
 It scans only `<profileHome>/.gemini/antigravity*/conversations`.
@@ -70,6 +72,13 @@ The **Session** row shows the lowest reported fraction and its reset time.
 This response supplies no window duration, so UsageBar does not assign a five-hour or weekly period.
 The **Weekly** row shows **No data** unless the CLI summary supplies that window.
 If the CLI supplies no explicit Gemini fraction, the **Session** row also shows **No data**.
+
+Consumer credentials in Keychain also use this Gemini quota check when the summary omits the Session row.
+UsageBar requests the model quota only from the daily CLI host, with the same account credentials.
+This check does not require a token file or an explicit profile home.
+A complete summary keeps its original quota values.
+If both pinned Gemini rows have no data, the menu bar omits Antigravity.
+A valid Session value restores the Antigravity item with the existing pins.
 
 If neither is available you'll see *Start Antigravity or run `agy` and try again.*
 

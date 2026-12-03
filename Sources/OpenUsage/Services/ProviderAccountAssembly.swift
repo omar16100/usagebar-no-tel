@@ -391,7 +391,6 @@ struct ProviderAccountAssembly {
         for profile in readout.profiles {
             switch profile.outcome {
             case .resolved(let identity, let label, let anchor):
-                if anchor == readout.defaultAnchor { continue }
                 let source = ProviderAccountSource(
                     kind: .configDirectory, anchor: anchor, holdsDefaultSource: false
                 )

@@ -288,6 +288,36 @@ final class AntigravityProfileAccountsTests: XCTestCase {
         )
     }
 
+    func testExplicitDefaultHomeUsesTokenFileWithoutKeychainCredentials() async throws {
+        let defaults = makeScratchDefaults()
+        let store = ProviderAccountsStore(defaults: defaults)
+        let tokenPath = "/Users/dev/.gemini/antigravity-cli/antigravity-oauth-token"
+        let observer = DefaultAccountObserver(
+            environment: FakeEnvironment([:]),
+            files: FakeFiles([tokenPath: personalFileRaw]),
+            keychain: FakeKeychain(nil),
+            homeDirectory: { URL(fileURLWithPath: "/Users/dev") }
+        )
+        let assembly = await ProviderAccountAssembly.make(
+            observer: observer,
+            accountsStore: store,
+            families: ["antigravity"],
+            antigravityProfileHomes: ["~", "/Users/dev/"]
+        )
+        XCTAssertEqual(assembly.antigravityCards.count, 1)
+        let card = try XCTUnwrap(assembly.antigravityCards.first)
+        XCTAssertEqual(card.id, "antigravity")
+        XCTAssertEqual(card.identityKey, "personal@example.test")
+        XCTAssertEqual(card.profileHome, "/Users/dev")
+        XCTAssertEqual(store.records.count, 1)
+        let providers = ProviderCatalog.make(defaults: defaults, antigravityCards: assembly.antigravityCards)
+            .compactMap { $0 as? AntigravityProvider }
+        let provider = try XCTUnwrap(providers.first)
+        XCTAssertEqual(provider.authStore.credentialSource, .tokenFile(tokenPath))
+        XCTAssertEqual(provider.usageClient.cloudCodeBaseURLs, AntigravityUsageClient.cliCloudCodeURLs)
+        XCTAssertFalse(provider.usesLanguageServer)
+    }
+
     func testDefaultLayoutExpandsMetricsForAdditionalAntigravityCard() {
         let personalID = "antigravity@1234abcd"
         let expanded = DefaultLayout.expandingAccounts(

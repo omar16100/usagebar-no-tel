@@ -6,16 +6,17 @@ final class AntigravityCLIQuotaTests: XCTestCase {
     private let partialSummary = #"{"groups":[{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","remainingFraction":1},{"bucketId":"3p-weekly","remainingFraction":0.5}]}]}"#
     private let depletedQuota = #"{"buckets":[{"modelId":"gemini-3-flash","remainingFraction":0,"resetTime":"2026-12-03T07:27:20Z"},{"modelId":"claude-sonnet-5-5-high","remainingFraction":1}]}"#
 
-    private func provider(http: RoutingHTTPClient) -> AntigravityProvider {
+    private func provider(http: RoutingHTTPClient, usesKeychain: Bool = false) -> AntigravityProvider {
         let path = "/test/antigravity-token"
         let raw = #"{"auth_method":"consumer","token":{"access_token":"test-access","refresh_token":"test-refresh","expiry":"2099-01-01T00:00:00Z"}}"#
         return AntigravityProvider(
             authStore: AntigravityAuthStore(
-                keychain: FakeKeychain(nil), files: FakeFiles([path: raw]),
-                credentialSource: .tokenFile(path), cachePath: "/test/auth-cache.json"
+                keychain: FakeKeychain(usesKeychain ? raw : nil), files: FakeFiles([path: raw]),
+                credentialSource: usesKeychain ? .keychain : .tokenFile(path), cachePath: "/test/auth-cache.json"
             ),
             usageClient: AntigravityUsageClient(
-                lsHTTP: http, http: http, cloudCodeBaseURLs: AntigravityUsageClient.cliCloudCodeURLs
+                lsHTTP: http, http: http,
+                cloudCodeBaseURLs: usesKeychain ? AntigravityUsageClient.cloudCodeURLs : AntigravityUsageClient.cliCloudCodeURLs
             ),
             discovery: LanguageServerDiscovery(processRunner: EmptyProcessRunner()),
             dbUsageScanner: AntigravityDbUsageScanner(conversationsDirectories: { ["/nonexistent-antigravity-tests"] }),
@@ -51,6 +52,64 @@ final class AntigravityCLIQuotaTests: XCTestCase {
         XCTAssertEqual(resetsAt, OpenUsageISO8601.date(from: "2026-12-03T07:27:20Z"))
         XCTAssertNil(duration)
         XCTAssertTrue(http.requests.allSatisfy { $0.url.host == "daily-cloudcode-pa.googleapis.com" })
+    }
+
+    func testKeychainConsumerUsesDailyModelQuotaWhenSummaryOmitsGemini() async throws {
+        let summary = partialSummary
+        let http = RoutingHTTPClient { request in
+            let body: String
+            switch request.url.path {
+            case AntigravityUsageClient.quotaSummaryPath: body = summary
+            case AntigravityUsageClient.retrieveQuotaPath:
+                body = request.url.host == "daily-cloudcode-pa.googleapis.com"
+                    ? #"{"buckets":[{"modelId":"gemini-4-hydrogen-sonar","remainingFraction":0.20744483,"resetTime":"2026-12-08T06:18:27Z"}]}"#
+                    : #"{"buckets":[{"modelId":"gemini-4-hydrogen-sonar","remainingFraction":1}]}"#
+            case AntigravityUsageClient.loadCodeAssistPath: body = #"{"paidTier":{"id":"g1-pro-tier"}}"#
+            default: return HTTPResponse(statusCode: 404, headers: [:], body: Data())
+            }
+            return HTTPResponse(statusCode: 200, headers: [:], body: Data(body.utf8))
+        }
+        let snapshot = await provider(http: http, usesKeychain: true).refresh()
+        XCTAssertNil(snapshot.errorCategory)
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Session", "Claude", "Claude Weekly"])
+        let line = try XCTUnwrap(snapshot.lines.first)
+        guard case .progress(_, let used, _, _, let resetsAt, let duration, _) = line else {
+            return XCTFail("Expected a progress line")
+        }
+        XCTAssertEqual(used, 79)
+        XCTAssertEqual(resetsAt, OpenUsageISO8601.date(from: "2026-12-08T06:18:27Z"))
+        XCTAssertNil(duration)
+        let requests = http.requests.filter { $0.url.path == AntigravityUsageClient.retrieveQuotaPath }
+        XCTAssertEqual(requests.map { $0.url.host }, ["daily-cloudcode-pa.googleapis.com"])
+        XCTAssertEqual(requests.first?.headers["User-Agent"], AntigravityUsageClient.clientUserAgent)
+    }
+
+    func testKeychainConsumerKeepsGeminiUnknownWhenDailyModelQuotaFails() async {
+        let summary = partialSummary
+        let http = RoutingHTTPClient { request in
+            if request.url.path == AntigravityUsageClient.quotaSummaryPath {
+                return HTTPResponse(statusCode: 200, headers: [:], body: Data(summary.utf8))
+            }
+            if request.url.host == "cloudcode-pa.googleapis.com" {
+                return HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"buckets":[{"modelId":"gemini-3-flash","remainingFraction":1}]}"#.utf8))
+            }
+            return HTTPResponse(statusCode: 503, headers: [:], body: Data())
+        }
+        let snapshot = await provider(http: http, usesKeychain: true).refresh()
+        XCTAssertNil(snapshot.errorCategory)
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Claude", "Claude Weekly"])
+        let requests = http.requests.filter { $0.url.path == AntigravityUsageClient.retrieveQuotaPath }
+        XCTAssertEqual(requests.map { $0.url.host }, ["daily-cloudcode-pa.googleapis.com"])
+    }
+
+    func testCompleteKeychainSummaryDoesNotRequestModelQuota() async {
+        let http = RoutingHTTPClient { _ in
+            HTTPResponse(statusCode: 200, headers: [:], body: Data(#"{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.8}]}]}"#.utf8))
+        }
+        let snapshot = await provider(http: http, usesKeychain: true).refresh()
+        XCTAssertNil(snapshot.errorCategory)
+        XCTAssertEqual(snapshot.lines.map(\.label), ["Session"])
+        XCTAssertFalse(http.requests.contains { $0.url.path == AntigravityUsageClient.retrieveQuotaPath })
     }
 
     func testMissingOrInvalidGeminiFractionDoesNotCreateQuota() {

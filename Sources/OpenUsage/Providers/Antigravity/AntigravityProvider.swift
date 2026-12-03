@@ -323,10 +323,16 @@ final class AntigravityProvider: ProviderRuntime {
             return .authFailed
         case .ok(let bodies):
             if var lines = AntigravityUsageMapper.parseQuotaSummaries(bodies) {
-                if case .tokenFile = authStore.credentialSource,
-                   !lines.contains(where: { $0.label == AntigravityMetric.sessionLabel }) {
-                    // The CLI summary can omit Gemini while the model quota reports zero.
-                    switch await usageClient.cloudCode(
+                let supportsCLIQuota = switch authStore.credentialSource {
+                case .tokenFile: true
+                case .keychain: credentials.authMethod == "consumer"
+                }
+                if supportsCLIQuota, !lines.contains(where: { $0.label == AntigravityMetric.sessionLabel }) {
+                    // The CLI can store consumer credentials in Keychain or a token file.
+                    // Read absent Gemini data from its daily host with the same credentials.
+                    var cliClient = usageClient
+                    cliClient.cloudCodeBaseURLs = AntigravityUsageClient.cliCloudCodeURLs
+                    switch await cliClient.cloudCode(
                         path: AntigravityUsageClient.retrieveQuotaPath,
                         token: token,
                         userAgent: AntigravityUsageClient.clientUserAgent,
